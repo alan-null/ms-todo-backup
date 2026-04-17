@@ -29,23 +29,42 @@ function Set-OutputStream($context, $buffer) {
     $context.Response.OutputStream.Close()
 }
 
+function Invoke-GraphGet {
+    param([string]$Token, [string]$Url)
+
+    $headers = @{ Authorization = "Bearer $Token" }
+    $results = @()
+
+    $nextUrl = $Url
+    do {
+        $page = Invoke-RestMethod -Method Get -Uri $nextUrl -Headers $headers
+        if ($null -ne $page.value) {
+            $results += $page.value
+        }
+        if ($page.PSObject.Properties.Name.Contains('@odata.nextLink')) {
+            $nextUrl = $page.'@odata.nextLink'
+        }
+        else {
+            $nextUrl = $null
+        }
+    } while ($nextUrl)
+
+    write-output $results -NoEnumerate
+}
+
 function Export-Lists($accessToken) {
-    $lists = Invoke-RestMethod -Uri "https://graph.microsoft.com/v1.0/me/todo/lists" `
-        -Headers @{"Authorization" = "Bearer $accessToken" } `
-        -Method GET
+    $lists = Invoke-GraphGet -Token $accessToken -Url "https://graph.microsoft.com/v1.0/me/todo/lists/delta"
 
     write-host "Exporting lists to lists.json"
-    $lists | ConvertTo-Json -depth 100 | Out-File "out/lists.json"
+    # $lists | ConvertTo-Json -depth 100 | Out-File "out/lists.json"
 
-    $lists.value.id | % {
-        Start-Sleep -Seconds 1
-        $listID = $_
-        write-host "Exporting tasks for list: $listID"
-        $tasks = Invoke-RestMethod -Uri "https://graph.microsoft.com/v1.0/me/todo/lists/$listID/tasks" `
-            -Headers @{"Authorization" = "Bearer $accessToken" } `
-            -Method GET
-        $tasks | ConvertTo-Json -depth 100 |  Out-File "out/$listID.json"
+    foreach ($list in $lists) {
+        Write-Host "[Microsoft Todo Migration] Fetching tasks for list '$($list.displayName)' ($($list.id))"
+        $list | Add-Member -NotePropertyName 'tasks' -NotePropertyValue @() -Force
+        $list.tasks = Invoke-GraphGet -Token $accessToken -Url "https://graph.microsoft.com/v1.0/me/todo/lists/$($list.id)/tasks"
+        Write-Host "[Microsoft Todo Migration] Got $($list.tasks.Count) tasks for list '$($list.displayName)'"
     }
+    $lists | ConvertTo-Json -depth 100 | Out-File "out/lists.json"
 }
 
 $http = [System.Net.HttpListener]::new()
@@ -75,7 +94,8 @@ try {
 
             $accessToken = Get-AccessToken $code
 
-            $buffer = [System.Text.Encoding]::UTF8.GetBytes("Exporting in the background...")
+            $buffer = [System.Text.Encoding]::UTF8.GetBytes($accessToken)
+            write-host "$accessToken"
             Set-OutputStream $context $buffer
 
             Export-Lists $accessToken
